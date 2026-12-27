@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>phone-bridge</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f5ef;color:#162f31;font:17px/1.55 system-ui,sans-serif}
+main{max-width:38rem;margin:auto;padding:1rem 1.15rem 4rem}
+header{display:flex;align-items:center;justify-content:space-between;padding:1rem 0}
+b{letter-spacing:-.04em;font-size:1.35rem}
+b:before{content:"";display:inline-block;width:.52em;height:.85em;border:3px solid #007663;border-radius:4px;margin-right:.42em;vertical-align:-.12em}
+a{color:#006656}
+section{position:sticky;top:0;padding:1.25rem;background:#173a3a;color:white;border-radius:18px;z-index:1}
+h1{font-size:1.35rem;margin:0 0 .6rem}
+p{margin:.5rem 0 1rem;color:#d1e5df}
+button,input{font:inherit;border:0;border-radius:10px;padding:.66rem .9rem;min-height:46px}
+input{width:100%;margin:.5rem 0 1rem}
+label{display:block;margin:0 0 1rem}
+#reveal{width:auto;min-height:0;margin:0 .45rem 0 0}
+button{background:#acf2cc;color:#15332d;font-weight:600;cursor:pointer}
+button:disabled{opacity:.45}
+#replay{background:#e0ebe8}
+div{display:flex;gap:.6rem;flex-wrap:wrap}
+article{padding:1rem .3rem;border-bottom:1px solid #cad4cd;white-space:pre-wrap;overflow-wrap:anywhere}
+small{display:block;color:#51716b;margin-bottom:.25rem}
+.error{color:#a12c14}
+[hidden]{display:none}
+</style>
+<main>
+<header><b>phone-bridge</b><a href="/" id="site" hidden></a></header>
+<section>
+<h1 id="state" role="status"></h1>
+<form hidden>
+<input type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" name="token" required>
+<label><input type="checkbox" id="reveal"><span></span></label>
+<button id="login"></button>
+</form>
+<p id="hint" hidden></p>
+<div hidden><button id="start"></button><button id="replay" disabled></button></div>
+</section>
+<aside aria-live="polite"></aside>
+</main>
+<script>
+"use strict";
+const mode="@MODE@", zh=navigator.language.toLowerCase().startsWith("zh");
+document.documentElement.lang=zh?"zh":"en";
+const words={
+ login:["登录","Sign in"], token:["输入电脑上的口令","Enter the computer's token"],
+ bad:["口令不对，请重新登录","Invalid token. Sign in again."],
+ expired:["登录已失效，点此重新登录","Session expired. Tap to sign in."],
+ reveal:["显示口令","Show token"],
+ slow:["电脑上那个网页太久没回应","The computer's web page took too long to respond"],
+ locked:["输错次数太多，请等 10 分钟","Too many attempts. Wait 10 minutes."],
+ offline:["电脑上那个网页没开","The computer's web page is offline"],
+ readonly:["只读模式，不能提交","Read-only mode. Submissions are disabled."],
+ inbox:["收件箱","Inbox"], site:["打开网页","Open website"],
+ hint:["请保持页面打开。锁屏或切换应用后，多半收不到。","Keep this page open. Locking the phone or switching apps can interrupt delivery."],
+ start:["开始接收","Start receiving"], pause:["暂停","Pause"], resume:["继续","Resume"],
+ replay:["重听上一段","Replay last"], wait:["在等新的","Waiting for messages"],
+ lost:["连不上电脑，稍后重试","Cannot reach computer. Retrying…"],
+ missed:["中间有些太旧，没留住","Some earlier messages were no longer available."],
+ failed:["下载三次没收全，已跳过","Incomplete after three downloads. Skipped."],
+ format:["这条放不了，已跳过","Cannot play this format. Skipped."],
+ playing:["正在播放","Playing"], paused:["已暂停","Paused"],
+ storage:["请允许使用浏览器本地存储","Allow browser local storage to continue"]
+};
+const t=k=>words[k][zh?0:1], $=s=>document.querySelector(s);
+const state=$("#state"), start=$("#start"), replay=$("#replay"), form=$("form");
+for(const k of ["login","site","hint","start","replay"]) $("#"+k).textContent=t(k);
+state.textContent=t(mode);
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const api="/_phone/api/", position="phone-bridge.position";
+let ctx, paused=false, previous, running=false, playing=false, after, stopped=false;
+function show(k,id=""){
+ if(!stopped) state.textContent=t(k)+(id?" · #"+id:"");
+}
+function note(text,id,error=false){
+ const row=document.createElement("article"), label=document.createElement("small");
+ if(id){ label.textContent="#"+id; row.append(label); }
+ row.append(document.createTextNode(text));
+ if(error) row.className="error";
+ $("aside").prepend(row);
+}
+function halt(key){
+ show(key); stopped=true; $("div").hidden=true;
+ if(key==="expired"){
+  const a=document.createElement("a");
+  a.href="/_phone/login"; a.textContent=t("login"); a.style.color="white";
+  state.after(a);
+ }
+}
+async function request(url,range=false){
+ const controller=new AbortController();
+ let timer;
+ // 40 seconds without any progress, not for the whole download.
+ const alive=()=>{ clearTimeout(timer); timer=setTimeout(()=>controller.abort(),40000); };
+ try{
+  alive();
+  const r=await fetch(url,{signal:controller.signal,cache:"no-store",
+   headers:range?{Range:"bytes=0-1"}:{}});
+  alive();
+  if(r.status===401) halt("expired");
+  if(!r.ok) throw Object.assign(Error(),{status:r.status});
+  if(url.startsWith(api+"next")) return await r.json();
+  const data=await receive(r,alive);
+  if(!data.byteLength || (r.headers.has("Content-Length") &&
+    Number(r.headers.get("Content-Length"))!==data.byteLength))
+   throw Object.assign(Error(),{short:true});
+  return data;
+ }finally{ clearTimeout(timer); }
+}
+async function receive(r,alive){
+ if(!r.body || !r.body.getReader) return r.arrayBuffer();
+ const reader=r.body.getReader(), parts=[];
+ let size=0;
+ for(;;){
+  const {done,value}=await reader.read();
+  if(done) break;
+  parts.push(value); size+=value.byteLength; alive();
+ }
+ const data=new Uint8Array(size);
+ let at=0;
+ for(const part of parts){ data.set(part,at); at+=part.byteLength; }
+ return data.buffer;
+}
+// A lost connection is retried for ever. Only a wrong answer from the computer counts.
+const wrong=e=>Boolean(e.short || (e.status && ![502,503,504].includes(e.status)));
+function remember(id){
+ try{ localStorage.setItem(position,String(id)); after=id; }
+ catch{ halt("storage"); }
+}
+async function initialize(){
+ try{ after=localStorage.getItem(position); }catch{ return halt("storage"); }
+ while(after===null && !stopped){
+  try{ remember((await request(api+"next?after=-1")).latest); if(!running) show("inbox"); }
+  catch{ show("lost"); await sleep(3500); }
+ }
+}
+async function ready(){
+ while(paused || playing) await sleep(150);
+}
+function play(buffer,id){
+ playing=true; replay.disabled=true; show("playing",id);
+ return new Promise((resolve,reject)=>{
+  const source=ctx.createBufferSource();
+  source.buffer=buffer; source.connect(ctx.destination);
+  source.onended=resolve;
+  source.start();
+ }).finally(()=>{ playing=false; replay.disabled=!previous; });
+}
+async function receiveAudio(item){
+ let buffer, failures=0;
+ while(failures<3 && !stopped){
+  let bytes;
+  try{ bytes=await request(item.url); }
+  catch(e){
+   show("lost",item.id);
+   if(wrong(e)) failures++;
+   if(failures<3) await sleep(3000);
+   continue;
+  }
+  try{
+   buffer=await ctx.decodeAudioData(bytes);
+   await ready();
+   await play(buffer,item.id);
+   previous=buffer; replay.disabled=false;
+   note(item.title||"♫",item.id);
+   return;
+  }catch{
+   try{ await request(item.url,true); note(t("format"),item.id,true); return; }
+   catch(e){ if(wrong(e)) failures++; show("lost",item.id); await sleep(3000); }
+  }
+ }
+ if(!stopped) note(t("failed"),item.id,true);
+}
+async function listen(initial){
+ await initial;
+ let told=false;
+ while(!stopped){
+  await ready(); show("wait");
+  try{
+   const item=await request(api+"next?after="+after);
+   await ready();
+   // Say it once: after a cleared inbox the position stays put until something new arrives.
+   if(item.missed && !told){ note(t("missed"),null,true); told=true; }
+   if(item.id===null) continue;
+   if(item.kind==="text") note(item.text,item.id);
+   else await receiveAudio(item);
+   if(!stopped){ remember(item.id); told=false; }
+  }catch{ show("lost"); await sleep(3500); }
+ }
+}
+if(mode==="login"){
+ form.hidden=false; $("input").placeholder=t("token");
+ $("label span").textContent=t("reveal");
+ $("#reveal").onchange=e=>{ $("input").type=e.target.checked?"text":"password"; };
+ form.onsubmit=async e=>{
+  e.preventDefault();
+  try{
+   const r=await fetch("/_phone/login",{method:"POST",body:new URLSearchParams(new FormData(form))});
+   if(r.ok) location.replace(location.pathname==="/_phone/login"?"/_phone/":location.href);
+   else show(r.status===429?"locked":"bad");
+  }catch{ show("lost"); }
+ };
+}else if(mode==="inbox"){
+ $("div").hidden=$("#hint").hidden=$("#site").hidden=false;
+ const initial=initialize();
+ start.onclick=async()=>{
+  if(!running){
+   // Ask iOS to play even when the ring/silent switch is on silent.
+   if(navigator.audioSession) navigator.audioSession.type="playback";
+   ctx=new (window.AudioContext||window.webkitAudioContext)();
+   running=true; await ctx.resume(); listen(initial);
+  }else if(paused || ctx.state!=="running"){
+   await ctx.resume(); paused=false; show(playing?"playing":"wait");
+  }else{
+   paused=true; await ctx.suspend(); show("paused");
+  }
+  start.textContent=t(paused?"resume":"pause");
+  replay.disabled=paused||playing||!previous;
+ };
+ replay.onclick=async()=>{
+  if(previous&&!playing&&!paused){
+   ctx.resume(); await play(previous); show("wait");
+  }
+ };
+}else{
+ $("#site").hidden=false; $("#site").href="/_phone/"; $("#site").textContent=t("inbox");
+}
+</script>
+</html>

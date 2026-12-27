@@ -1,0 +1,9 @@
+{
+  "listen": "127.0.0.1",
+  "port": 8770,
+  "allowed_hosts": [],
+  "target": null,
+  "allow_submit": false,
+  "retain": 60,
+  "https": false
+}
