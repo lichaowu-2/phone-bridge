@@ -1,10 +1,14 @@
-# phone-bridge 1.0.4 · [中文](README.zh-CN.md)
+# phone-bridge 1.0.4
 
-We use this approach ourselves and have put it on GitHub for anyone who needs it. Maintenance is infrequent. We don't accept pull requests.
+**Your computer, or the AI running on it, needs to reach you when you're away from the desk. phone-bridge sends text and spoken audio from the computer to your phone's browser. No phone app, no push service, no public port.**
+
+Needs Python 3.9+ (standard library only, nothing to install) on the computer, a browser on the phone, and a private network between them such as Tailscale or a trusted home LAN · [中文](README.zh-CN.md)
 
 **Keep the phone page open to receive messages. With the screen locked or another app in front, you will probably miss live delivery.** Reopen the page in the same browser to catch up on retained messages.
 
-This implementation is new. We haven't used it long-term. A computer program can send text and audio to a browser, and the browser can open one loopback website. No phone app, notification provider, automatic tunneling or public port is required.
+A computer program can send text and audio to a browser, and the browser can open one loopback website. No automatic tunneling is done.
+
+We use this approach ourselves and have put it on GitHub for anyone who needs it. Maintenance is infrequent. We don't accept pull requests. This implementation is new. We haven't used it long-term.
 
 ## Install and run
 
